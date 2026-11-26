@@ -2397,6 +2397,130 @@ export async function deleteVsdxShapes(arrayBuffer, pageId, shapeIds) {
   });
 }
 
+// Copy one page's selection into a standalone package. Parent groups stay as
+// transform/master-inheritance containers, with their own ink suppressed.
+export async function extractVsdxSelection(arrayBuffer, pageId, shapeIds) {
+  const wanted = new Set([...(shapeIds || [])].map(String));
+  if (!wanted.size) throw new Error('Select at least one shape to extract');
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const { pagePath } = await resolvePagePart(zip, pageId);
+  const pageDoc = parseXml(await readZipText(zip, pagePath));
+  const shapeEls = [...byTag(pageDoc, 'Shape')];
+  const byId = new Map(shapeEls.map(shape => [String(shape.getAttribute('ID')), shape]));
+  const painted = new Set();
+  const keep = new Set();
+  for (const id of wanted) {
+    const shape = byId.get(id);
+    if (!shape) throw new Error(`Could not find selected shape ${id} on this page`);
+    painted.add(shape);
+    for (const child of byTag(shape, 'Shape')) painted.add(child);
+  }
+  for (const shape of painted) {
+    keep.add(shape);
+    for (let parent = shape.parentNode; parent && parent !== pageDoc.documentElement; parent = parent.parentNode) {
+      if (parent.localName === 'Shape') keep.add(parent);
+    }
+  }
+
+  let masterParts = null;
+  const masterDocs = new Map();
+  const inheritedShape = async shape => {
+    let owner = shape;
+    while (owner && owner.localName !== 'PageContents' && !owner.getAttribute?.('Master')) owner = owner.parentNode;
+    const masterId = owner?.getAttribute?.('Master');
+    if (!masterId) return null;
+    if (!masterParts) {
+      masterParts = new Map();
+      const xml = await readZipText(zip, 'visio/masters/masters.xml');
+      const rels = await parseZipRels(zip, 'visio/masters/masters.xml');
+      if (xml) for (const master of byTag(parseXml(xml), 'Master')) {
+        const rel = byTag(master, 'Rel')[0];
+        const id = rel?.getAttribute('r:id') || rel?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+        masterParts.set(master.getAttribute('ID'), resolveZipTarget('visio/masters/masters.xml', rels[id]));
+      }
+    }
+    if (!masterDocs.has(masterId)) {
+      const path = masterParts.get(masterId);
+      const xml = path ? await readZipText(zip, path) : null;
+      masterDocs.set(masterId, xml ? parseXml(xml) : null);
+    }
+    const doc = masterDocs.get(masterId);
+    if (!doc) return null;
+    const masterShapeId = shape.getAttribute('MasterShape');
+    if (masterShapeId) return [...byTag(doc, 'Shape')].find(candidate => candidate.getAttribute('ID') === masterShapeId) || null;
+    return shape === owner ? byTag(doc, 'Shape')[0] : null;
+  };
+
+  // An ancestor can also carry a picture. Override it with a transparent image
+  // rather than invalidating its master reference, which its children need.
+  let transparentRel = null;
+  const maskPicture = async shape => {
+    if (!transparentRel) {
+      let name = 'vsdxeditor-selection-empty.png';
+      for (let i = 1; zip.file(`visio/media/${name}`); i++) name = `vsdxeditor-selection-empty-${i}.png`;
+      zip.file(`visio/media/${name}`, 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=', { base64: true });
+      const relsPath = pagePath.replace(/([^/]*)$/, '_rels/$1.rels');
+      const relsDoc = parseXml(await readZipText(zip, relsPath)
+        || '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+      const ids = new Set([...byTag(relsDoc, 'Relationship')].map(rel => rel.getAttribute('Id')));
+      let index = 1;
+      while (ids.has(`rId${index}`)) index++;
+      transparentRel = `rId${index}`;
+      const rel = relsDoc.createElementNS(relsDoc.documentElement.namespaceURI, 'Relationship');
+      rel.setAttribute('Id', transparentRel);
+      rel.setAttribute('Type', 'http://schemas.microsoft.com/visio/2010/relationships/image');
+      rel.setAttribute('Target', `../media/${name}`);
+      relsDoc.documentElement.appendChild(rel);
+      zip.file(relsPath, new XMLSerializer().serializeToString(relsDoc));
+      const typesDoc = parseXml(await readZipText(zip, '[Content_Types].xml'));
+      if (![...byTag(typesDoc, 'Default')].some(type => type.getAttribute('Extension').toLowerCase() === 'png')) {
+        const type = typesDoc.createElementNS(typesDoc.documentElement.namespaceURI, 'Default');
+        type.setAttribute('Extension', 'png');
+        type.setAttribute('ContentType', 'image/png');
+        typesDoc.documentElement.appendChild(type);
+        zip.file('[Content_Types].xml', new XMLSerializer().serializeToString(typesDoc));
+      }
+    }
+    for (const foreign of getDirectChildren(shape, 'ForeignData')) shape.removeChild(foreign);
+    const foreign = pageDoc.createElementNS(VISIO_MAIN_NS, 'ForeignData');
+    foreign.setAttribute('ForeignType', 'Bitmap');
+    foreign.setAttribute('CompressionType', 'PNG');
+    const rel = pageDoc.createElementNS(VISIO_MAIN_NS, 'Rel');
+    rel.setAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'r:id', transparentRel);
+    foreign.appendChild(rel);
+    shape.appendChild(foreign);
+  };
+
+  const removed = new Set();
+  for (const shape of shapeEls) {
+    if (!keep.has(shape)) {
+      removed.add(String(shape.getAttribute('ID')));
+      shape.parentNode?.removeChild(shape);
+    } else if (!painted.has(shape)) {
+      const master = await inheritedShape(shape);
+      const sections = [...getDirectChildren(shape, 'Section'), ...getDirectChildren(master, 'Section')]
+        .filter(section => section.getAttribute('N') === 'Geometry');
+      for (const ix of new Set(sections.map(section => section.getAttribute('IX') || '0'))) {
+        const section = ensureGeometrySection(pageDoc, shape, ix);
+        for (const flag of ['NoShow', 'NoFill', 'NoLine']) setCellValue(pageDoc, section, flag, '1');
+      }
+      setCellValue(pageDoc, shape, 'HideText', '1');
+      if (getDirectChildren(shape, 'ForeignData').length || getDirectChildren(master, 'ForeignData').length) await maskPicture(shape);
+    }
+  }
+  removeDanglingConnects(pageDoc, removed);
+  zip.file(pagePath, new XMLSerializer().serializeToString(pageDoc));
+  await reconcileVsdxPages(zip, [{ id: pageId }]);
+  const pagesDoc = parseXml(await readZipText(zip, 'visio/pages/pages.xml'));
+  const page = [...byTag(pagesDoc, 'Page')].find(page => page.getAttribute('ID') === String(pageId));
+  page.removeAttribute('BackPage');
+  page.setAttribute('Background', '0');
+  const pageSheet = getDirectChildren(page, 'PageSheet')[0];
+  if (pageSheet) removeCell(pageSheet, 'BackPage');
+  zip.file('visio/pages/pages.xml', new XMLSerializer().serializeToString(pagesDoc));
+  return { buffer: await zip.generateAsync({ type: 'arraybuffer' }), shapeIds: [...wanted] };
+}
+
 // Push a shape somewhere else, turn it, or change its size — whatever the
 // caller worked out in src/shape-arrange.js. Everything a drag can do to a
 // shape is some of these six cells, so there is one entry point rather than

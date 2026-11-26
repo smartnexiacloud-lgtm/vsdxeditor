@@ -101,6 +101,9 @@ portable offline builds.
   anywhere moves the page, shapes included, and nothing is picked or moved by
   mistake. It works on read-only files too. Empty canvas still pans under the
   Select tool, as always.
+- **Extract selection** — open selected shapes in a new drawing in another tab,
+  ready to save separately. Keeps grouped shapes in place and leaves the
+  original drawing open.
 - **Pen tool** — draw new paths onto the drawing: click for a corner, drag to
   pull a bezier handle, with fill and stroke (colour, weight, line pattern,
   opacity) set from a bar above the canvas and previewed as you draw. Curves are

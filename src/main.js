@@ -1,4 +1,4 @@
-import { parseVsdx, saveVsdxLayerPermissions, saveVsdxWithoutHiddenLayers, saveVsdxWithoutNonSelectedLayers, saveVsdxWithoutNonVisibleData, getVsdxShapeXmlSnippet, replaceVsdxShapeXmlSnippet, addVsdxShapeToPage, groupVsdxShapes, ungroupVsdxShapes, reorderVsdxShapes, deleteVsdxShapes, transformVsdxShapes, shapeCellNumber, normalizeLayerTags, normalizeTagColor, sanitizeLayerTreeSettings, DEFAULT_LAYER_DELIMITER } from './vsdx-parser.js';
+import { parseVsdx, saveVsdxLayerPermissions, saveVsdxWithoutHiddenLayers, saveVsdxWithoutNonSelectedLayers, saveVsdxWithoutNonVisibleData, extractVsdxSelection, getVsdxShapeXmlSnippet, replaceVsdxShapeXmlSnippet, addVsdxShapeToPage, groupVsdxShapes, ungroupVsdxShapes, reorderVsdxShapes, deleteVsdxShapes, transformVsdxShapes, shapeCellNumber, normalizeLayerTags, normalizeTagColor, sanitizeLayerTreeSettings, DEFAULT_LAYER_DELIMITER } from './vsdx-parser.js';
 import { embedVsdxInSvg, extractVsdxFromSvg } from './svg-vsdx-embed.js';
 import { parseVsd } from './vsd-parser.js';
 import { renderPage, redrawShape, shapeTransform, pageCoordinateWidth, attachVisioMetadata } from './svg-renderer.js';
@@ -67,6 +67,7 @@ const btnMatrixViewSave = document.getElementById('btn-matrix-view-save');
 const btnMatrixViewUpdate = document.getElementById('btn-matrix-view-update');
 const btnMatrixViewDelete = document.getElementById('btn-matrix-view-delete');
 const saveVsdxButton = document.getElementById('btn-save-vsdx');
+const extractSelectionButton = document.getElementById('btn-extract-selection');
 const removeNonSelectedButton = document.getElementById('btn-remove-non-selected');
 const removeNonVisibleButton = document.getElementById('btn-remove-non-visible');
 const layersViews = document.getElementById('layers-views');
@@ -2558,6 +2559,8 @@ function syncSelectedShapeHighlight() {
   syncGroupIsolation();
   const svg = svgContainer.querySelector('svg');
   const page = getCurrentPage();
+  if (extractSelectionButton) extractSelectionButton.disabled = !currentPackageEditable
+    || !selectedShapeIds.size || !pageShapeBoxes(page).some(entry => selectedShapeIds.has(entry.id));
   svgContainer.querySelector('#shape-selection')?.remove();
 
   const entries = new Map();
@@ -3638,7 +3641,7 @@ async function runArrange(label, work, options = {}) {
     Delete: 'Deleting shapes…', Group: 'Grouping shapes…', Ungroup: 'Ungrouping shapes…',
     Undo: 'Undoing changes…', Move: 'Moving shapes…', Resize: 'Resizing shapes…', Rotate: 'Rotating shapes…',
     'Bring to front': 'Bringing shapes to front…', 'Send to back': 'Sending shapes to back…',
-    Save: 'Saving drawing…'
+    Save: 'Saving drawing…', Extract: 'Extracting selection…'
   };
   const focused = document.activeElement;
   arrangeBusy = true;
@@ -3646,9 +3649,9 @@ async function runArrange(label, work, options = {}) {
   viewer.setAttribute('inert', '');
   beginLoadProgress(titles[label] || `${label}…`);
   loadProgress.classList.add('indeterminate');
-  loadProgressStage.textContent = options.local
+  loadProgressStage.textContent = options.stage || (options.local
     ? (label === 'Save' ? 'Writing the file' : 'Updating the drawing')
-    : 'Preparing changes';
+    : 'Preparing changes');
   closeShapeContextMenu();
   try {
     // A promise alone does not make CPU work visible. Paint the status before
@@ -3927,6 +3930,63 @@ function deleteShapesLocally(ids) {
     buildLayersSidebar();
     renderCurrentPage();
   }, { local: true });
+}
+
+async function extractSelection() {
+  if (arrangeBusy || !loadProgress.hidden || !currentPackageEditable) return;
+  const ids = deletableSelectionIds();
+  if (!ids.length) { showError('Select at least one shape on the current page'); return; }
+  // Open during the click, before awaiting ZIP work, so the browser recognises
+  // this as a requested tab rather than an unsolicited popup.
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) { showError('Allow popups for this app to open the extracted drawing in a new tab'); return; }
+  tab.document.title = 'Extracting selection…';
+  tab.document.body.textContent = 'Preparing the selected shapes…';
+  let stopTransfer = () => {};
+  const completed = await runArrange('Extract', async page => {
+    const wanted = new Set(ids);
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    const groups = new Map([...svgContainer.querySelectorAll('g[data-shape-id]')]
+      .map(group => [group.getAttribute('data-shape-id'), group]));
+    for (const entry of pageShapeBoxes(page)) {
+      if (!wanted.has(entry.id)) continue;
+      const box = renderedShapeBox(entry.id, groups.get(entry.id)) || geometricShapeBox(entry, page);
+      left = Math.min(left, box.x);
+      top = Math.min(top, box.y);
+      right = Math.max(right, box.x + box.w);
+      bottom = Math.max(bottom, box.y + box.h);
+    }
+    const { buffer } = await extractVsdxSelection(await getPackageBufferWithPendingEdits(), page.id, ids);
+    const name = (fileName.textContent || `drawing${currentFileExtension}`).replace(/\.[^.]+$/, '')
+      + `-selection${currentFileExtension}`;
+    const token = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const destination = new URL(location.href);
+    destination.search = new URLSearchParams({ extracted: token }).toString();
+    destination.hash = '';
+    if (tab.closed) throw new Error('The new drawing tab was closed');
+    // File URLs have opaque origins: fetching a blob URL from another local
+    // tab fails there. Transfer the copy directly after the new app is ready.
+    const receive = event => {
+      if (event.source !== tab || event.origin !== (location.protocol === 'file:' ? 'null' : location.origin)
+          || event.data?.type !== 'vsdxeditor:extract-ready' || event.data.token !== token) return;
+      tab.postMessage({
+        type: 'vsdxeditor:extract-file', token, buffer, fileName: name,
+        focus: { x: left, y: top, w: right - left, h: bottom - top }
+      }, '*', [buffer]);
+      stopTransfer();
+    };
+    const timeout = setTimeout(() => stopTransfer(), 120000);
+    stopTransfer = () => {
+      window.removeEventListener('message', receive);
+      clearTimeout(timeout);
+    };
+    window.addEventListener('message', receive);
+    tab.location.replace(destination.href);
+  }, { local: true, stage: 'Preparing the new drawing' });
+  if (!completed) {
+    stopTransfer();
+    tab.close();
+  }
 }
 
 function openShapeContextMenu(shapeId, clientX, clientY, pickEntries = []) {
@@ -6021,6 +6081,7 @@ shapeSearchInput?.addEventListener('keydown', (e) => {
 });
 
 selectButton?.addEventListener('click', () => { setPenActive(false); setPanToolActive(false); });
+extractSelectionButton?.addEventListener('click', extractSelection);
 selectionModeSelect?.addEventListener('change', () => {
   selectionMode = selectionModeSelect.value;
   setPenActive(false);
@@ -6855,6 +6916,40 @@ async function initFromQuery() {
         headName: params.get('headName') || 'head',
         mount: document.body,
       });
+    } else if (params.get('extracted') && window.opener) {
+      const token = params.get('extracted');
+      const opener = window.opener;
+      const copy = await new Promise((resolve, reject) => {
+        const receive = event => {
+          if (event.source !== opener || event.origin !== (location.protocol === 'file:' ? 'null' : location.origin)
+              || event.data?.type !== 'vsdxeditor:extract-file' || event.data.token !== token) return;
+          window.removeEventListener('message', receive);
+          clearTimeout(timeout);
+          resolve(event.data);
+        };
+        const timeout = setTimeout(() => {
+          window.removeEventListener('message', receive);
+          reject(new Error('The original tab did not provide the selection. Extract it again from that tab.'));
+        }, 120000);
+        window.addEventListener('message', receive);
+        opener.postMessage({ type: 'vsdxeditor:extract-ready', token }, '*');
+      });
+      const clean = new URL(location.href);
+      clean.search = '';
+      history.replaceState(null, '', clean.href);
+      await loadFile(new File([copy.buffer], copy.fileName));
+      const box = copy.focus;
+      const view = viewportEl.getBoundingClientRect();
+      if (currentPages.length && box && [box.x, box.y, box.w, box.h].every(Number.isFinite)
+          && box.w >= 0 && box.h >= 0 && view.width > 64 && view.height > 64) {
+        zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM,
+          (view.width - 64) / Math.max(box.w, 1), (view.height - 64) / Math.max(box.h, 1)));
+        panX = (view.width - box.w * zoom) / 2 - box.x * zoom;
+        panY = (view.height - box.h * zoom) / 2 - box.y * zoom;
+        layoutZoom = 1;
+        commitLayoutZoom();
+        updateTransform();
+      }
     } else if (params.get('file')) {
       const url = params.get('file');
       const buffer = await fetch(url).then(r => r.arrayBuffer());

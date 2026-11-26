@@ -537,6 +537,19 @@ different drawing also exits isolation. Choosing **Pen** returns to the whole
 page before drawing a new shape. Exporting keeps the complete drawing with its
 normal appearance.
 
+#### Extracting a selection into a new drawing
+
+Select shapes with a click or an area selection, then click **Extract selection**
+in the toolbar. A new tab opens with only those shapes on a single canvas,
+zoomed to the selection. The original drawing stays open and unchanged.
+Use **Save Visio** in the new tab to download the extracted drawing.
+
+Selecting a group includes everything inside it. Selecting individual elements
+inside a group keeps the parent structure needed to preserve their position,
+rotation, and inherited appearance, while suppressing the parents' own artwork.
+Other shapes and pages are removed from the copy. Unsaved edits are included.
+Extraction is available for editable XML Visio files such as `.vsdx`.
+
 #### Picking individual shapes
 
 **Ctrl-click** (⌘-click on a Mac) or **shift-click** a shape to add it to the
@@ -671,7 +684,8 @@ Drawing edits the in-memory document; use **Save Visio** to persist them.
 ## Pruning
 
 - **Remove Non-visible** — drop shapes on hidden layers from the document.
-- **Remove Non-selected** — keep only the currently selected shapes.
+- **Remove Non-selected** — keep shapes on the selected layers. To copy selected
+  shapes into a separate drawing, use **Extract selection** instead.
 
 These edit the in-memory document; use **Save VSDX** to persist the result.
 Pruning rebuilds the whole package and re-reads it, so it takes everything else

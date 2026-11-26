@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Extract selection** opens selected shapes from the current page in a new
+  drawing tab, including pending edits, with other shapes and pages removed.
+  Preserve group transforms and inherited appearance without including the
+  unselected parents' artwork, and keep the original drawing open.
+
 ### Fixed
 - Do not invent rectangle outlines for empty groups or text-only shapes whose
   geometry is explicitly absent.
