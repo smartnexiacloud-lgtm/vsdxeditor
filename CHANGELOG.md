@@ -13,6 +13,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unselected parents' artwork, and keep the original drawing open.
 
 ### Fixed
+- Preserve text-block rotation, flips, margins, and leading spaces so labels on
+  reflected symbols remain readable and correctly placed.
+- Solve elliptical arcs through their specified control point, respecting axis
+  rotation and the requested part of the ellipse.
+- Render zero-weight lines at Visio's 0.75 pt SVG width while retaining explicit
+  thinner weights, and inherit line caps from shapes, masters, and styles.
+- Show progress immediately for **Remove Non-selected** and **Remove Non-visible**,
+  then report parsing and redraw progress. Prevent duplicate actions during the
+  operation and dismiss the progress display on success or failure.
 - Do not invent rectangle outlines for empty groups or text-only shapes whose
   geometry is explicitly absent.
 - Respect hidden connector geometry instead of drawing a line from its

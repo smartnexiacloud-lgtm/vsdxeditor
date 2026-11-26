@@ -83,7 +83,7 @@ what happens to those lines:
 
 | Setting | What you get |
 | --- | --- |
-| **True size** (default) | Every line keeps its real Visio weight, with hairlines drawn at Visio's own 0.25 pt — what Visio, an export and a print all show |
+| **True size** (default) | Every line keeps its real Visio weight, with zero-weight hairlines drawn at Visio's SVG export width of 0.75 pt — what Visio, an export and a print all show |
 | **Fit zoom** | No line is drawn thinner than one screen pixel at the zoom the page was rendered for, so hairline detail (raised-floor grids, hatching, construction lines) stays visible on a plan shrunk to fit the window |
 
 The minimum is baked into the SVG when the page is drawn, so changing the zoom
@@ -691,6 +691,10 @@ These edit the in-memory document; use **Save VSDX** to persist the result.
 Pruning rebuilds the whole package and re-reads it, so it takes everything else
 you have changed but not yet saved with it — closed [sheet tabs](#sheet-tabs)
 included, which stay closed.
+The progress display appears before work starts: it shows preparation and
+removal, then counts through reading the updated drawing and drawing the page.
+Large files can still take time; the preparation and removal phases show a
+working indicator rather than a percentage.
 
 ## Comparing two files
 

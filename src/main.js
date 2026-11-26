@@ -3641,7 +3641,9 @@ async function runArrange(label, work, options = {}) {
     Delete: 'Deleting shapes…', Group: 'Grouping shapes…', Ungroup: 'Ungrouping shapes…',
     Undo: 'Undoing changes…', Move: 'Moving shapes…', Resize: 'Resizing shapes…', Rotate: 'Rotating shapes…',
     'Bring to front': 'Bringing shapes to front…', 'Send to back': 'Sending shapes to back…',
-    Save: 'Saving drawing…', Extract: 'Extracting selection…'
+    Save: 'Saving drawing…', Extract: 'Extracting selection…',
+    'Remove non-selected': 'Removing non-selected layers…',
+    'Remove non-visible': 'Removing non-visible data…'
   };
   const focused = document.activeElement;
   arrangeBusy = true;
@@ -3662,7 +3664,7 @@ async function runArrange(label, work, options = {}) {
       return true;
     }
     const base = await getPackageBufferWithPendingEdits();
-    loadProgressStage.textContent = 'Updating the drawing';
+    loadProgressStage.textContent = options.updateStage || 'Updating the drawing';
     await afterPaint();
     const { buffer, select } = await work(page, base);
     await applyUpdatedVsdxBuffer(buffer, page.id, {
@@ -6366,12 +6368,12 @@ saveVsdxButton.addEventListener('click', async () => {
   }, { local: true });
 });
 removeNonSelectedButton.addEventListener('click', async () => {
+  if (arrangeBusy || !loadProgress.hidden) return;
   if (!currentPackageEditable || !currentFileBuffer) {
     showError('Remove non-selected is only available for editable Visio XML packages');
     return;
   }
 
-  const page = currentPages[currentPageIndex];
   const selectedLayerIndexes = new Set(getCurrentLayers()
     .filter(layer => !hiddenLayers.has(layer.index))
     .map(layer => String(layer.index)));
@@ -6385,54 +6387,46 @@ removeNonSelectedButton.addEventListener('click', async () => {
     return;
   }
 
-  try {
+  await runArrange('Remove non-selected', async (page, base) => {
     // Pruning re-parses what it wrote, and the sidebar and tab strip are rebuilt
     // from that — so anything still only in memory has to be in the bytes first.
     // Closed tabs are the visible case: the pages they stood for are only gone
     // once reconciled, and pruning the raw buffer brought every one of them back.
     const { buffer, removedCount } = await saveVsdxWithoutNonSelectedLayers(
-      await getPackageBufferWithPendingEdits(),
+      base,
       currentPages,
       page.id,
       selectedLayerIndexes
     );
     if (removedCount === 0) {
-      showError('No shapes matched the non-selected layers on this page');
-      return;
+      throw new Error('No shapes matched the non-selected layers on this page');
     }
-    await applyUpdatedVsdxBuffer(buffer, page.id);
-  } catch (e) {
-    console.error(e);
-    showError('Failed to remove non-selected layers: ' + e.message);
-  }
+    return { buffer };
+  }, { updateStage: 'Removing shapes on non-selected layers' });
 });
 removeNonVisibleButton.addEventListener('click', async () => {
+  if (arrangeBusy || !loadProgress.hidden) return;
   if (!currentPackageEditable || !currentFileBuffer) {
     showError('Remove non-visible is only available for editable Visio XML packages');
     return;
   }
 
-  const page = currentPages[currentPageIndex];
   const hiddenLayerIndexes = new Set(getCurrentLayers()
     .filter(layer => hiddenLayers.has(layer.index))
     .map(layer => String(layer.index)));
 
-  try {
+  await runArrange('Remove non-visible', async (page, base) => {
     const { buffer, removedCount } = await saveVsdxWithoutNonVisibleData(
-      await getPackageBufferWithPendingEdits(),
+      base,
       currentPages,
       page.id,
       hiddenLayerIndexes
     );
     if (removedCount === 0) {
-      showError('No non-visible data was removed from this page');
-      return;
+      throw new Error('No non-visible data was removed from this page');
     }
-    await applyUpdatedVsdxBuffer(buffer, page.id);
-  } catch (e) {
-    console.error(e);
-    showError('Failed to remove non-visible data: ' + e.message);
-  }
+    return { buffer };
+  }, { updateStage: 'Finding and removing non-visible shapes' });
 });
 layerMatrixClose.addEventListener('click', hideLayerMatrix);
 layerMatrixModal.addEventListener('click', (e) => {

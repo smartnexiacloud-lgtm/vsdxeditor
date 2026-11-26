@@ -24,6 +24,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync, symlinkSync, existsSy
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
+import JSZip from 'jszip';
 
 let pass = 0, fail = 0;
 const check = (name, cond, detail = '') => {
@@ -156,6 +157,25 @@ if (!existsSync('dist/main.js')) {
 const html = readFileSync('dist/app.html', 'utf8');
 const bundle = readFileSync('dist/main.js', 'utf8');
 
+// A predictable pruning case, independent of private drawings and their layers.
+const pruneZip = await JSZip.loadAsync(readFileSync('test-files/test4_connectors.vsdx'));
+const ns = 'xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const cell = (name, value) => `<Cell N="${name}" V="${value}"/>`;
+pruneZip.file('visio/pages/pages.xml', `<Pages ${ns}><Page ID="0" Name="Pruning"><PageSheet>`
+  + cell('PageWidth', 10) + cell('PageHeight', 10)
+  + '<Section N="Layer"><Row IX="0">' + cell('Name', 'Keep') + cell('Visible', 1) + '</Row>'
+  + '<Row IX="1">' + cell('Name', 'Remove') + cell('Visible', 0) + '</Row></Section>'
+  + '</PageSheet><Rel r:id="rId1"/></Page></Pages>');
+pruneZip.file('visio/pages/_rels/pages.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+  + '<Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>');
+const pruneShape = (id, layer) => `<Shape ID="${id}" Type="Shape">`
+  + cell('LayerMember', layer) + cell('PinX', id * 2) + cell('PinY', 2)
+  + cell('Width', 1) + cell('Height', 1) + '<Section N="Geometry" IX="0">'
+  + '<Row T="MoveTo" IX="1">' + cell('X', 0) + cell('Y', 0) + '</Row>'
+  + '<Row T="LineTo" IX="2">' + cell('X', 1) + cell('Y', 1) + '</Row></Section></Shape>';
+pruneZip.file('visio/pages/page1.xml', `<PageContents ${ns}><Shapes>${pruneShape(1, 0)}${pruneShape(2, 1)}</Shapes></PageContents>`);
+const pruneBytes = await pruneZip.generateAsync({ type: 'nodebuffer' });
+
 async function appCase({ visual }) {
 console.log(`\n── opening a drawing: what the app shows (${visual ? 'with' : 'without'} requestAnimationFrame) ──`);
 
@@ -242,6 +262,62 @@ check('including that it was reading the pages',
 check('the last thing it says is that it is drawing, which is the last thing it does',
   /draw/i.test(during.at(-1)?.stage || ''), during.at(-1)?.stage);
 check('and the overlay is gone once the drawing is on screen', !shown());
+
+// Both toolbar pruning actions must paint before rebuilding, report the
+// re-parse, and release the editor even when there is nothing to remove.
+for (const [button, name] of [
+  ['btn-remove-non-selected', 'non-selected'], ['btn-remove-non-visible', 'non-visible']
+]) {
+  frames.length = 0;
+  await dropFile(new window.File([pruneBytes], 'prune.vsdx'));
+  const before = window.document.querySelector('#svg-container svg');
+  const operationFrames = [];
+  $('error-box').textContent = '';
+  $(button).click();
+  check(`${name}: progress appears immediately`, shown());
+  check(`${name}: work is named`, $('load-progress-name').textContent.includes(name));
+  check(`${name}: the original canvas stays in place while work starts`,
+    window.document.querySelector('#svg-container svg') === before);
+  check(`${name}: editing is locked during the operation`,
+    $('viewer').hasAttribute('inert') && $('viewer').getAttribute('aria-busy') === 'true');
+  // Ignore both a repeat click and a different destructive action while busy.
+  $(button).click();
+  $(button === 'btn-remove-non-selected' ? 'btn-remove-non-visible' : 'btn-remove-non-selected').click();
+  const deadline = Date.now() + 20000;
+  while (shown() && Date.now() < deadline) {
+    operationFrames.push({
+      width: width(), stage: $('load-progress-stage').textContent,
+      indeterminate: overlay().classList.contains('indeterminate')
+    });
+    await sleep(2);
+  }
+  check(`${name}: preparation is visible before removal`,
+    operationFrames.some(f => f.indeterminate && /Preparing/.test(f.stage)));
+  check(`${name}: removal has a visible stage`,
+    operationFrames.some(f => f.indeterminate && /removing/i.test(f.stage)));
+  check(`${name}: parsing has measured progress`,
+    operationFrames.some(f => !f.indeterminate && f.width > 0 && f.width < 100));
+  check(`${name}: progress reaches drawing the page`,
+    operationFrames.some(f => /Drawing/i.test(f.stage)));
+  check(`${name}: the requested shape was removed`,
+    !window.document.querySelector('#svg-container g[data-shape-id="2"]')
+    && !!window.document.querySelector('#svg-container g[data-shape-id="1"]'));
+  check(`${name}: the operation completed without duplicate actions`,
+    !shown() && !$('error-box').textContent.trim(), $('error-box').textContent);
+  check(`${name}: editing is unlocked afterwards`,
+    !$('viewer').hasAttribute('inert') && !$('viewer').hasAttribute('aria-busy'));
+}
+
+const beforeNoOp = window.document.querySelector('#svg-container svg');
+$('btn-remove-non-visible').click();
+check('a no-op prune also starts with progress', shown());
+const noOpDeadline = Date.now() + 20000;
+while (shown() && Date.now() < noOpDeadline) await sleep(2);
+check('a no-op prune explains that nothing was removed',
+  /No non-visible data/.test($('error-box').textContent), $('error-box').textContent);
+check('a no-op prune dismisses progress and unlocks editing',
+  !shown() && !$('viewer').hasAttribute('inert') && !$('viewer').hasAttribute('aria-busy'));
+check('a no-op prune keeps the canvas intact', window.document.querySelector('#svg-container svg') === beforeNoOp);
 
 // A file that cannot be read must not leave the overlay sitting over the app.
 frames.length = 0;

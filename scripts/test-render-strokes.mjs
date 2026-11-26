@@ -4,7 +4,7 @@
 // turning up in editors that do not apply CSS.
 //
 // The reference values come from a Microsoft Visio 16 SVG export of such a
-// drawing: LineWeight 0 exports at 0.25pt, FillPattern 4 exports as a 6pt tile
+// drawing: LineWeight 0 exports at 0.75pt, FillPattern 4 exports as a 6pt tile
 // holding an X of 0.75pt strokes, LinePattern 2 exports as "1.75,1.25" at width
 // 0.25 (7:5 in line weights) and LinePattern 23 as "0.24,0.48" (1:2).
 
@@ -82,17 +82,24 @@ const pathOf = (svg, id) => svg.querySelector(`#shape${id} path`);
 console.log('── renderer: hairlines, hatch fills, line patterns, hidden geometry ──');
 
 // 1. Hairlines. Visio's LineWeight 0 means "thinnest the device can draw" and
-// its own export uses 0.25pt; on a 1:100 drawing the coordinate space is 100×
+// its own export uses 0.75pt; on a 1:100 drawing the coordinate space is 100×
 // bigger, so the emitted width has to grow with it or the line vanishes.
-const HAIRLINE_UNSCALED = 96 * 0.25 / 72; // 0.25pt in our 96-per-inch space
+const HAIRLINE_UNSCALED = 96 * 0.75 / 72; // 0.75pt in our 96-per-inch space
 {
   const plain = render([shape('a')]);
-  check('unscaled hairline is 0.25pt', near(strokeOf(plain, 'a'), HAIRLINE_UNSCALED),
+  check('unscaled hairline is 0.75pt', near(strokeOf(plain, 'a'), HAIRLINE_UNSCALED),
     `got ${strokeOf(plain, 'a')}`);
 
   const scaled = render([shape('b')], { drawingScale: 100 });
   check('scaled drawing keeps the hairline visible', near(strokeOf(scaled, 'b'), HAIRLINE_UNSCALED * 100),
     `got ${strokeOf(scaled, 'b')}`);
+
+  const thin = render([shape('thin', { lineWeight: 0.24 / 72 })], { drawingScale: 100 });
+  check('an explicit thin weight stays thinner than a zero-weight hairline',
+    near(strokeOf(thin, 'thin'), 0.24 / 72 * 96 * 100), `got ${strokeOf(thin, 'thin')}`);
+  const quarter = render([shape('quarter', { lineWeight: 0.25 / 72 })]);
+  check('an explicit quarter-point line stays a quarter point',
+    near(strokeOf(quarter, 'quarter'), 0.25 / 72 * 96), `got ${strokeOf(quarter, 'quarter')}`);
 
   // A real weight is untouched by the minimum.
   const real = render([shape('c', { lineWeight: 0.01 })], { drawingScale: 100 });

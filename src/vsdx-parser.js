@@ -923,6 +923,7 @@ function parseShape(shapeEl, masters, parentMaster, themeColors, context = {}) {
   // line; defaulting to the centre keeps the common case unchanged.
   const txtLocPinX = getCellFloat(shapeEl, 'TxtLocPinX') ?? (masterShape ? getCellFloat(masterShape.el, 'TxtLocPinX') : null) ?? txtWidth / 2;
   const txtLocPinY = getCellFloat(shapeEl, 'TxtLocPinY') ?? (masterShape ? getCellFloat(masterShape.el, 'TxtLocPinY') : null) ?? txtHeight / 2;
+  const txtAngle = getCellFloat(shapeEl, 'TxtAngle') ?? (masterShape ? getCellFloat(masterShape.el, 'TxtAngle') : null) ?? 0;
   const angle = getCellFloat(shapeEl, 'Angle') ?? (masterShape ? getCellFloat(masterShape.el, 'Angle') : null) ?? 0;
   const flipX = getCellValue(shapeEl, 'FlipX') ?? (masterShape ? getCellValue(masterShape.el, 'FlipX') : null);
   const flipY = getCellValue(shapeEl, 'FlipY') ?? (masterShape ? getCellValue(masterShape.el, 'FlipY') : null);
@@ -949,6 +950,7 @@ function parseShape(shapeEl, masters, parentMaster, themeColors, context = {}) {
   }) ?? '#000000';
   const lineWeight = getCellFloat(shapeEl, 'LineWeight') ?? (masterShape ? getCellFloat(masterShape.el, 'LineWeight') : null) ?? styleCellFloat(styleSheets, lineStyleId, 'LineWeight', 'line') ?? 0.01;
   const linePattern = getCellFloat(shapeEl, 'LinePattern') ?? (masterShape ? getCellFloat(masterShape.el, 'LinePattern') : null) ?? styleCellFloat(styleSheets, lineStyleId, 'LinePattern', 'line') ?? 1;
+  const lineCap = getCellFloat(shapeEl, 'LineCap') ?? (masterShape ? getCellFloat(masterShape.el, 'LineCap') : null) ?? styleCellFloat(styleSheets, lineStyleId, 'LineCap', 'line') ?? 0;
   const fillForegroundData = getCellData(shapeEl, 'FillForegnd');
   const masterFillForegroundData = masterShape ? getCellData(masterShape.el, 'FillForegnd') : null;
   const styleFillForegroundData = resolveStyleCellData(styleSheets, fillStyleId, 'FillForegnd', 'fill');
@@ -1078,6 +1080,10 @@ function parseShape(shapeEl, masters, parentMaster, themeColors, context = {}) {
   const vertAlign = getCellFloat(shapeEl, 'VerticalAlign')
     ?? (masterShape ? getCellFloat(masterShape.el, 'VerticalAlign') : null)
     ?? styleCellFloat(styleSheets, textStyleId, 'VerticalAlign', 'text');
+  const textMargin = name => getCellFloat(shapeEl, name)
+    ?? (masterShape ? getCellFloat(masterShape.el, name) : null)
+    ?? styleCellFloat(styleSheets, textStyleId, name, 'text')
+    ?? 4 / 72;
 
   if (!fillForeground && fillPattern !== 0) {
     if (fillBackground && fontColor && isLightColor(fontColor)) {
@@ -1173,12 +1179,18 @@ function parseShape(shapeEl, masters, parentMaster, themeColors, context = {}) {
     txtPinX, txtPinY,
     txtWidth, txtHeight,
     txtLocPinX, txtLocPinY,
+    txtAngle,
+    leftMargin: textMargin('LeftMargin'),
+    rightMargin: textMargin('RightMargin'),
+    topMargin: textMargin('TopMargin'),
+    bottomMargin: textMargin('BottomMargin'),
     angle,
     flipX: flipX === '1',
     flipY: flipY === '1',
     lineColor,
     lineWeight,
     linePattern,
+    lineCap,
     fillForeground,
     fillBackground,
     fillForegroundTrans,

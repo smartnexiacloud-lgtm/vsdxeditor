@@ -28,14 +28,22 @@ function inToPx(inches) {
 }
 
 // Visio stores LineWeight 0 as a *hairline*: the thinnest line the device can
-// draw. Its own SVG export renders those at 0.25pt. Everything we emit lives in
+// draw. Visio's SVG export renders zero-weight lines at 0.75pt. A nonzero
+// weight, including 0.24pt or 0.25pt, must retain its explicit thickness.
+// Everything we emit lives in
 // the drawing's unit space (inches × 96 × the drawing scale), so a constant
 // minimum is meaningless there - a 1:100 floor plan emits 9600 units per inch,
 // where the old floor of 0.5 units is 1/19200 of an inch and vanishes. Express
 // the minimum in points and scale it like every other line weight.
-const HAIRLINE_PT = 0.25;
+const HAIRLINE_PT = 0.75;
 function hairlineStroke(strokeScale) {
   return inToPx(HAIRLINE_PT / 72) * (strokeScale || 1);
+}
+
+function strokeWidth(shape, strokeScale, minStroke) {
+  const weight = shape.lineWeight > 0
+    ? inToPx(shape.lineWeight) * strokeScale : hairlineStroke(strokeScale);
+  return Math.max(weight, minStroke);
 }
 
 export { geometryToPath };
@@ -110,26 +118,31 @@ function ellipticalArcCommand(row, startX, startY, endX, endY, width, height, re
 
   const cpX = inToPx(relative ? row.a * width : row.a);
   const cpY = inToPx(relative ? (1 - row.b) * height : height - row.b);
-  const dx = Math.abs(endX - startX);
-  const dy = Math.abs(endY - startY);
-  let rx = Math.max(dx, Math.abs(cpX - startX), Math.abs(endX - cpX));
-  let ry = Math.max(dy, Math.abs(cpY - startY), Math.abs(endY - cpY));
-
-  const aspect = row.d && Math.abs(row.d) > 0.001 ? Math.abs(row.d) : null;
-  if (aspect) {
-    if (rx >= ry) ry = rx / aspect;
-    else rx = ry * aspect;
-  }
-
-  if (rx < 0.001 || ry < 0.001) return `L ${endX} ${endY} `;
-
-  const rotation = row.c !== null ? -row.c * (180 / Math.PI) : 0;
-  const v1x = cpX - startX;
-  const v1y = cpY - startY;
-  const v2x = endX - cpX;
-  const v2y = endY - cpY;
-  const sweep = (v1x * v2y - v1y * v2x) >= 0 ? 1 : 0;
-  return `A ${rx} ${ry} ${rotation} 0 ${sweep} ${endX} ${endY} `;
+  const aspect = row.d > 0 ? row.d : 1;
+  const rotation = -(row.c || 0);
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+  // Undo the ellipse rotation and stretch its minor axis. In this space the
+  // start, control point (a point ON the arc), and endpoint lie on a circle.
+  const unellipse = (x, y) => {
+    const dx = x - startX, dy = y - startY;
+    return { x: cos * dx + sin * dy, y: (-sin * dx + cos * dy) * aspect };
+  };
+  const end = unellipse(endX, endY), cp = unellipse(cpX, cpY);
+  const endSq = end.x ** 2 + end.y ** 2, cpSq = cp.x ** 2 + cp.y ** 2;
+  const det = 2 * (end.x * cp.y - end.y * cp.x);
+  if (Math.abs(det) <= 1e-12 * Math.max(endSq, cpSq, 1)) return `L ${endX} ${endY} `;
+  const cx = (endSq * cp.y - cpSq * end.y) / det;
+  const cy = (end.x * cpSq - cp.x * endSq) / det;
+  const rx = Math.hypot(cx, cy), ry = rx / aspect;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return `L ${endX} ${endY} `;
+  const tau = 2 * Math.PI;
+  const positive = angle => (angle % tau + tau) % tau;
+  const startAngle = Math.atan2(-cy, -cx);
+  const endAngle = positive(Math.atan2(end.y - cy, end.x - cx) - startAngle);
+  const cpAngle = positive(Math.atan2(cp.y - cy, cp.x - cx) - startAngle);
+  const sweep = cpAngle <= endAngle ? 1 : 0;
+  const large = (sweep ? endAngle : tau - endAngle) > Math.PI ? 1 : 0;
+  return `A ${rx} ${ry} ${rotation * 180 / Math.PI} ${large} ${sweep} ${endX} ${endY} `;
 }
 
 function catmullRomToBezier(points) {
@@ -931,7 +944,7 @@ function wrapParagraph(text, maxWidthPx, measure) {
  * broken at a guess.
  */
 function wrapTextLines(text, maxWidthPx, fontSize, fontFamily, bold) {
-  const paragraphs = String(text).split('\n').map(line => line.trim()).filter(Boolean);
+  const paragraphs = String(text).split('\n').map(line => line.trimEnd()).filter(line => line.trim());
   if (!paragraphs.length) return [];
   if (!maxWidthPx || maxWidthPx <= 0 || !fontSize) return paragraphs;
 
@@ -957,8 +970,12 @@ function formatFontFamily(fontFamily) {
 function appendTextNode(target, shape, svgNS, pageHeight, fontScale, isConnector = false) {
   if (!shape.text || shape.hideText) return;
   const text = document.createElementNS(svgNS, 'text');
+  text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
   const fontSize = inToPx(shape.fontSize || DEFAULT_FONT_SIZE_IN) * fontScale;
-  const margin = inToPx(DEFAULT_TEXT_MARGIN_IN) * fontScale;
+  const leftMargin = inToPx(shape.leftMargin ?? DEFAULT_TEXT_MARGIN_IN) * fontScale;
+  const rightMargin = inToPx(shape.rightMargin ?? DEFAULT_TEXT_MARGIN_IN) * fontScale;
+  const topMargin = inToPx(shape.topMargin ?? DEFAULT_TEXT_MARGIN_IN) * fontScale;
+  const bottomMargin = inToPx(shape.bottomMargin ?? DEFAULT_TEXT_MARGIN_IN) * fontScale;
   const horzAlign = shape.horzAlign ?? 1;
   const vertAlign = shape.vertAlign ?? 1;
   const fill = shape.fontColor || '#000000';
@@ -973,7 +990,7 @@ function appendTextNode(target, shape, svgNS, pageHeight, fontScale, isConnector
   // Visio wraps inside the text block less its left and right margins, and the
   // margins are paper-sized like the font is - so both are scaled the same way.
   const blockWidthPx = inToPx(Math.abs(shape.txtWidth || shape.width || 0));
-  const maxWidthPx = blockWidthPx > 0 ? Math.max(blockWidthPx - 2 * margin, 0) : 0;
+  const maxWidthPx = blockWidthPx > 0 ? Math.max(blockWidthPx - leftMargin - rightMargin, 0) : 0;
   const lines = wrapTextLines(xmlSafe(shape.text), maxWidthPx, fontSize, shape.fontFamily, shape.bold);
 
   // Anchor point of the text block. Visio centres the block on TxtPin with size
@@ -993,13 +1010,13 @@ function appendTextNode(target, shape, svgNS, pageHeight, fontScale, isConnector
     horzAlign === 0 ? blockCx - blockW / 2
       : horzAlign === 2 ? blockCx + blockW / 2
         : blockCx
-  ) + (horzAlign === 0 ? margin : horzAlign === 2 ? -margin : 0);
+  ) + (horzAlign === 0 ? leftMargin : horzAlign === 2 ? -rightMargin : (leftMargin - rightMargin) / 2);
   // SVG y grows downward, Visio y grows upward from the shape's bottom edge.
   const anchorY = inToPx(
     vertAlign === 0 ? shapeH - (blockCy + blockH / 2)
       : vertAlign === 2 ? shapeH - (blockCy - blockH / 2)
         : shapeH - blockCy
-  ) + (vertAlign === 0 ? margin : vertAlign === 2 ? -margin : 0);
+  ) + (vertAlign === 0 ? topMargin : vertAlign === 2 ? -bottomMargin : (topMargin - bottomMargin) / 2);
 
   if (isConnector) {
     const pt = toConnectorPoint(shape, pageHeight, shape.txtPinX ?? shape.locPinX ?? 0, shape.txtPinY ?? shape.locPinY ?? 0);
@@ -1008,6 +1025,14 @@ function appendTextNode(target, shape, svgNS, pageHeight, fontScale, isConnector
   } else {
     text.setAttribute('x', String(anchorX));
     text.setAttribute('y', String(anchorY));
+    // Text has its own coordinate system: flip about TxtLocPin, rotate by
+    // TxtAngle, then place at TxtPin. The shape transform applies afterwards.
+    // Without this, reflected symbols mirror their labels as well.
+    if (shape.txtAngle || shape.flipX || shape.flipY) {
+      const px = inToPx(shape.txtPinX ?? shape.width / 2);
+      const py = inToPx(shapeH - (shape.txtPinY ?? shapeH / 2));
+      text.setAttribute('transform', `translate(${px}, ${py}) rotate(${-(shape.txtAngle || 0) * 180 / Math.PI}) scale(${shape.flipX ? -1 : 1}, ${shape.flipY ? -1 : 1}) translate(${-px}, ${-py})`);
+    }
   }
 
   const richRuns = (shape.textRuns || []).filter(run => run.text);
@@ -1206,8 +1231,9 @@ function renderShape(shape, svgNS, pageHeight, defs, arrowCounter, strokeScale, 
   // Thinnest line this render may draw, in the emitted coordinate space. The
   // caller can raise it (see renderPage's minStrokeWidth) so hairlines stay
   // visible at the zoom the page is being viewed at.
-  const minStroke = pageContext?.minStroke ?? hairlineStroke(strokeScale);
+  const minStroke = pageContext?.minStroke ?? 0;
   const g = document.createElementNS(svgNS, 'g');
+  g.setAttribute('stroke-linecap', ['round', 'butt', 'square'][shape.lineCap ?? 0] || 'round');
   if (shape.id) {
     const safeId = String(shape.id).replace(/[^A-Za-z0-9_-]/g, '_');
     const idPrefix = shape.type === 'Group' ? 'group' : 'shape';
@@ -1245,7 +1271,7 @@ function renderShape(shape, svgNS, pageHeight, defs, arrowCounter, strokeScale, 
       path.setAttribute('d', pathData);
       path.setAttribute('fill', 'none');
       const strokeColor = shape.linePattern === 0 ? 'none' : getShapeStrokeColor(shape, themeColors, pageContext);
-      const effectiveWeight = Math.max(inToPx(shape.lineWeight || 0) * strokeScale, minStroke);
+      const effectiveWeight = strokeWidth(shape, strokeScale, minStroke);
       path.setAttribute('stroke', strokeColor);
       path.setAttribute('stroke-width', String(effectiveWeight));
       const dashArray = getDashArray(shape.linePattern || 1, effectiveWeight);
@@ -1308,7 +1334,7 @@ function renderShape(shape, svgNS, pageHeight, defs, arrowCounter, strokeScale, 
         path.setAttribute('stroke', 'none');
       } else {
         path.setAttribute('stroke', getShapeStrokeColor(shape, themeColors, pageContext));
-        const effectiveWeight = Math.max(inToPx(shape.lineWeight) * strokeScale, minStroke);
+        const effectiveWeight = strokeWidth(shape, strokeScale, minStroke);
         path.setAttribute('stroke-width', String(effectiveWeight));
         const dashArray = getDashArray(shape.linePattern, effectiveWeight);
         if (dashArray) {
@@ -1443,7 +1469,7 @@ function renderShape(shape, svgNS, pageHeight, defs, arrowCounter, strokeScale, 
       rect.setAttribute('fill', 'none');
     }
     rect.setAttribute('stroke', shape.linePattern === 0 ? 'none' : getShapeStrokeColor(shape, themeColors, pageContext));
-    rect.setAttribute('stroke-width', String(Math.max(inToPx(shape.lineWeight) * strokeScale, minStroke)));
+    rect.setAttribute('stroke-width', String(strokeWidth(shape, strokeScale, minStroke)));
     if (shape.rounding > 0) {
       rect.setAttribute('rx', String(inToPx(shape.rounding)));
       rect.setAttribute('ry', String(inToPx(shape.rounding)));
@@ -1502,7 +1528,7 @@ function pageRenderContext(page, options = {}) {
     themeColors: page.themeColors || {},
     pageContext: {
       layersByIndex: new Map((page.layers || []).map((layer) => [String(layer.index), layer])),
-      minStroke: Math.max(hairlineStroke(strokeScale), requestedMin),
+      minStroke: requestedMin,
       // A caller that passes a Map here gets, for every <path> drawn, the
       // geometry rows that drew it — see geometryToPath's `spans`.
       pathSpans: options.pathSpans instanceof Map ? options.pathSpans : null,
@@ -1566,7 +1592,7 @@ export function redrawShape(svg, page, shape, options = {}) {
 
 // options.minStrokeWidth raises the thinnest line the render may draw, in the
 // page's own coordinate units. Left out, lines keep their true Visio weights
-// (LineWeight 0 becoming Visio's 0.25pt hairline), which is what an export or a
+// (LineWeight 0 becoming Visio's 0.75pt hairline), which is what an export or a
 // print wants. A viewer that scales the SVG down can pass the size of one
 // device pixel instead, so hairlines stay on screen at that zoom - it has to
 // re-render to change it, since the value is baked into the SVG.
