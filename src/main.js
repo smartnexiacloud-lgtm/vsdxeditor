@@ -2366,6 +2366,7 @@ function focusLayerFromSvgElement(target) {
 
   layersSidebar.classList.add('visible');
   document.getElementById('btn-layers').classList.add('active');
+  updateSidebarChrome();
 
   unhideLayerRow(layerIndex);
   focusLayerRow(layerIndex);
@@ -5557,6 +5558,14 @@ function endAreaSelection(e) {
   // later moves and grouping act on the same part of the drawing twice.
   const matched = new Set(drag.additive ? [...selectedShapeIds, ...hits.map(entry => entry.id)] : hits.map(entry => entry.id));
   selectShapes([...matched].filter(id => !byId.get(id)?.ancestors.some(parent => matched.has(parent))));
+  // The trailing click is suppressed after a drag. Reveal the primary shape's
+  // layer here and keep keyboard commands on the canvas.
+  if (hits.length && selectedShapeId !== null) {
+    const group = groups.get(selectedShapeId);
+    if (group) focusLayerFromSvgElement(group);
+    else revealLayerForShape(byId.get(selectedShapeId)?.shape);
+    viewportEl.focus({ preventScroll: true });
+  }
 }
 
 // ---------------------------------------------------------------------------

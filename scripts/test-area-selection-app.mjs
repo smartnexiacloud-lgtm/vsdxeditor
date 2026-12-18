@@ -56,13 +56,14 @@ const shape = (id, x, y, width, height, children = '', layer = null) =>
 const zip = await JSZip.loadAsync(readFileSync('test-files/test9_rect_and_line.vsdx'));
 zip.file('visio/pages/pages.xml', `<Pages ${ns}><Page ID="0" Name="Test"><PageSheet>` +
   cell('PageWidth', 10) + cell('PageHeight', 10) +
-  `<Section N="Layer"><Row IX="1">${cell('Name', 'Hidden')}${cell('Visible', 0)}</Row></Section>` +
+  `<Section N="Layer"><Row IX="1">${cell('Name', 'Hidden')}${cell('Visible', 0)}</Row>` +
+  `<Row IX="2">${cell('Name', 'Outlets')}${cell('Visible', 1)}</Row></Section>` +
   '</PageSheet><Rel r:id="rId1"/></Page></Pages>');
 zip.file('visio/pages/page1.xml', `<PageContents ${ns}><Shapes>` +
   shape(1, 1, 1, 1, 1) + shape(2, 3, 1, 2, 1) + shape(3, 7, 7, 1, 1) +
   shape(4, 3.5, 2.5, 1, 0.5) + shape(5, 0.75, 3, 2, 0) + shape(6, 1, 2.4, 0.5, 0.5, '', '1') +
-  shape(10, 0, 0, 6, 6, shape(11, 1, 4, 1, 1) +
-    shape(12, 3, 4, 2, 2, shape(13, 0.1, 0.1, 0.5, 0.5) + shape(14, 1, 1, 0.5, 0.5))) +
+  shape(10, 0, 0, 6, 6, shape(11, 1, 4, 1, 1, '', '2') +
+    shape(12, 3, 4, 2, 2, shape(13, 0.1, 0.1, 0.5, 0.5) + shape(14, 1, 1, 0.5, 0.5), '2')) +
   shape(20, 7, 1, 1, 1, shape(21, 2, 0.1, 1, 0.5)) +
   shape(30, 6, 5, 2, 2, shape(31, 0, 0, 1, 1), '1') +
   '</Shapes></PageContents>');
@@ -156,6 +157,19 @@ rect(6.9, 0.9, 8.1, 2.1);
 expect(selected(), [], 'A group is not enclosed if its child extends outside the rectangle');
 targets('elements');
 mode('touching');
+const focusedLayer = () => $('layers-list').querySelector('.layer-item.focused')?.dataset.layerIndex;
+mouse('click', group(13), 0, 0);
+expect(focusedLayer(), '2', 'Clicking a nested element reveals its inherited layer');
+mouse('click', group(1), 0, 0);
+expect(focusedLayer(), '__vsdxeditor_unlayered__', 'Clicking another object moves the layer highlight');
+let scrolledLayer;
+const outletRow = $('layers-list').querySelector('[data-layer-index="2"].layer-item');
+outletRow.scrollIntoView = () => { scrolledLayer = outletRow.dataset.layerIndex; };
+rect(3, 4, 3.7, 4.7);
+expect(selected(), [13], 'The rectangle selects just the nested element');
+expect(focusedLayer(), '2', 'Selecting a nested element by area reveals its inherited layer');
+expect(scrolledLayer, '2', 'The inherited layer scrolls into view');
+expect(window.document.activeElement.id, 'viewport', 'Area selection keeps keyboard focus on the canvas');
 rect(0, 3.8, 5.8, 6.2);
 expect(selected(), [11, 13, 14], 'Individual elements searches through nested groups');
 
